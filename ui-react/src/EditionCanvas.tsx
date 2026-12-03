@@ -2287,7 +2287,14 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
         return createPortal(
           <>
             <div onClick={() => setPicker(null)} style={{ position: 'fixed', inset: 0, zIndex: 60 }} />
-            <div style={{ position: 'fixed', left: picker.x, top: picker.y, zIndex: 61, width: 300, maxHeight: '62vh', overflow: 'auto', background: 'var(--color-card,#fff)', border: '1px solid var(--color-border,#e5e7eb)', borderRadius: 8, boxShadow: '0 12px 34px rgba(0,0,0,.18)', padding: 8 }}>
+            {/* Kept inside the window: opened from a zone low in the panel, it ran past the bottom and its
+                last layouts could not be picked (Mantis #11123). Moved up by what overflows, once laid out. */}
+            <div ref={(el) => {
+              if (!el) return
+              const r = el.getBoundingClientRect()
+              const maxTop = window.innerHeight - r.height - 8
+              if (r.top > maxTop) el.style.top = `${Math.max(8, maxTop)}px`
+            }} style={{ position: 'fixed', left: picker.x, top: picker.y, zIndex: 61, width: 300, maxHeight: '62vh', overflow: 'auto', background: 'var(--color-card,#fff)', border: '1px solid var(--color-border,#e5e7eb)', borderRadius: 8, boxShadow: '0 12px 34px rgba(0,0,0,.18)', padding: 8 }}>
               <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: .3, color: 'var(--color-muted-foreground,#6b7280)', margin: '2px 2px 6px' }}>{tr.ecZoneLayoutHeader}</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {layouts.map((l) => (
