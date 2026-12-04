@@ -1,5 +1,10 @@
 <?php
 return array(
+    // Input type "MelisCms page" of the dynamic tools (melis-dynamic-tool, Mantis 0011724)
+    'tr_meliscms_dynamic_tool_input_page' => 'MelisCms page',
+    'tr_meliscms_dynamic_tool_page_unknown' => '%s: this page is not in the site tree',
+    'tr_meliscms_dynamic_tool_page_outside' => '%s: this page is not under the page the field starts from',
+    'tr_meliscms_dynamic_tool_page_root_unknown' => 'The page the field starts from is not in the site tree',
     'tr_meliscms_ws_desc_site' => 'CMS sites: list of a site\'s pages.',
 	'tr_meliscms_menu_sitetree_Name' => 'Site tree view',
 	'tr_meliscms_sites_tools' => 'Site Tools',

@@ -8,6 +8,8 @@ import CmsStylePage from './CmsStylePage'
 import SitesPage from './SitesPage'
 import MiniTemplatePage from './MiniTemplatePage'
 import MenuManagerPage from './MenuManagerPage'
+// "MelisCms page", an input type of the dynamic tools (registers itself; melis-dynamic-tool, Mantis 0011724)
+import './dynamic-tool-page-input'
 
 /**
  * Brick entry point. MelisCms ships SEVERAL React tools from this single bundle; each

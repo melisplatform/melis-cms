@@ -8,6 +8,13 @@
  */
 
 return [
+    // "MelisCms page", an input type of the form of a record of the dynamic tools (melis-dynamic-tool,
+    // Mantis 0011724): the id of a page picked in the site tree. Read only when melis-dynamic-tool is there.
+    'melis_dynamic_tool' => [
+        'inputs' => [
+            'page' => \MelisCms\DynamicTool\PageInputType::class,
+        ],
+    ],
     'router' => [
         'routes' => [
             'melis-backoffice' => [

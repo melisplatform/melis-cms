@@ -52,11 +52,13 @@ function Node({ node, depth, onPick }: { node: MelisTreeNode; depth: number; onP
   )
 }
 
-export function PagePicker({ value, title, onChange, placeholder, inline }: {
+export function PagePicker({ value, title, onChange, placeholder, inline, root }: {
   value: number
   title?: string
   onChange: (id: number, title: string) => void
   placeholder?: string
+  /** Only the branch under this page is offered (a field of a dynamic tool limited to it); none = every site. */
+  root?: number
   /** Tree panel in the normal flow instead of floating: inside a scrolling/clipping container (plugin
    *  config modal) a floating panel was cut off at the container's edge (Mantis #0011098). */
   inline?: boolean
@@ -90,7 +92,7 @@ export function PagePicker({ value, title, onChange, placeholder, inline }: {
 
   async function openPanel() {
     setOpen((o) => !o)
-    if (roots === null) setRoots(await fetchTreeNodes(-1))
+    if (roots === null) setRoots(await fetchTreeNodes(root && root > 0 ? root : -1))
   }
 
   const display = value ? (resolvedTitle || `Page #${value}`) : (placeholder || tr.pickPage)
