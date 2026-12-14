@@ -313,7 +313,7 @@ var melisCms = (function() {
 			typeof idPage === "string" ? idPage : $(this).data("pagenumber");
 
 		$.ajax({
-			type: "GET",
+			type: "POST",
 			url: "/melis/MelisCms/Page/unpublishPage?idPage=" + pageNumber,
 			dataType: "json",
 			encode: true,
@@ -380,7 +380,7 @@ var melisCms = (function() {
 			function() {
 				// check if node has children if TRUE then cannot be deleted
 				$.ajax({
-					type: "GET",
+					type: "POST",
 					url: "/melis/MelisCms/Page/clearSavedPage?idPage=" + idPage,
 					encode: true,
 				})
@@ -448,6 +448,7 @@ var melisCms = (function() {
 
 					// check if node has children if TRUE then cannot be deleted
 					$.ajax({
+						type: "POST",
 						url: "/melis/MelisCms/Page/deletePage?idPage=" + idPage,
 						encode: true,
 					})
