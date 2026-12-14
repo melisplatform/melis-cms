@@ -167,6 +167,11 @@ class MelisReactApiCmsLanguageController extends MelisAbstractActionController
         if ($deny = $this->denyUnlessAccess()) { return $deny; }
         if ($denyCap = $this->denyUnlessCan('delete')) { return $denyCap; }
 
+        // Mutation : POST ou DELETE exigé (le client appelle en DELETE).
+        if (!in_array($this->getRequest()->getMethod(), ['POST', 'DELETE'], true)) {
+            return $this->jsonResponse(['success' => false, 'error' => 'POST or DELETE required'], 405);
+        }
+
         $id = (int) $this->params()->fromRoute('id', 0);
         if ($id <= 0) { return $this->jsonResponse(['success' => false, 'error' => 'Invalid ID'], 400); }
 

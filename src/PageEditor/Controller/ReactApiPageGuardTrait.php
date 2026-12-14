@@ -31,6 +31,34 @@ trait ReactApiPageGuardTrait
         return null;
     }
 
+    /**
+     * Droit par page (section `meliscms_pages`) en plus du droit de l'outil, via canAccessPage.
+     * À appeler APRÈS denyUnlessAccess, avec l'idPage déjà casté.
+     */
+    private function denyUnlessPageRight(int $idPage): ?HttpResponse
+    {
+        if (!$this->getServiceManager()->get('MelisCmsRights')->canAccessPage($idPage)) {
+            return $this->jsonResponse(['success' => false, 'error' => 'Forbidden (page rights)'], 403);
+        }
+        return null;
+    }
+
+    /**
+     * Capacité d'action (boutons save/publish/unpublish/delete des interface rights,
+     * `MelisCmsRights::isActionButtonActive`) vérifiée côté serveur.
+     */
+    private function denyUnlessPageAction(string $action): ?HttpResponse
+    {
+        try {
+            if ($this->getServiceManager()->get('MelisCmsRights')->isActionButtonActive($action)) {
+                return null;
+            }
+        } catch (\Throwable) {
+            // échec de résolution des droits → refus, jamais l'inverse
+        }
+        return $this->jsonResponse(['success' => false, 'error' => 'Forbidden (action rights)'], 403);
+    }
+
     private function jsonResponse(array $data, int $status = 200): HttpResponse
     {
         /** @var HttpResponse $response */

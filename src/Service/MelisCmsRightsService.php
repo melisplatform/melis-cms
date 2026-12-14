@@ -10,10 +10,49 @@ use MelisCore\Service\MelisServiceManager;
 class MelisCmsRightsService extends MelisServiceManager implements MelisCoreRightsServiceInterface
 {
 	const MELISCMS_PREFIX_PAGES = 'meliscms_pages';
-	
+
+    /**
+     * L'utilisateur COURANT a-t-il le droit d'agir sur CETTE page ?
+     *
+     * Contrôle par page (section allow-list `meliscms_pages` des droits, résolue via le
+     * breadcrumb — `-1` = toutes les pages), en plus du droit de l'outil. Point d'entrée
+     * unique ; les admins ont accès à tout, comme dans le reste de la plateforme.
+     */
+    public function canAccessPage($idPage)
+    {
+        $idPage = (int) $idPage;
+        if ($idPage <= 0) {
+            return false;
+        }
+
+        try {
+            $auth = $this->getServiceManager()->get('MelisCoreAuth');
+            $identity = $auth->getIdentity();
+            if (empty($identity)) {
+                return false;
+            }
+            if (!empty($identity->usr_admin)) {
+                return true;
+            }
+
+            return (bool) $this->isAccessible(
+                $auth->getAuthRights(),
+                self::MELISCMS_PREFIX_PAGES,
+                $idPage
+            );
+        } catch (\Throwable $e) {
+            return false; // échec de résolution des droits : accès refusé
+        }
+    }
+
 	public function isAccessible($xmlRights, $sectionId, $itemId)
     {
-        $rightsObj = simplexml_load_string($xmlRights);
+        // LIBXML_NONET (pas de fetch réseau d'entité) + rejet DTD — un XML de droits
+        // légitime ne déclare jamais de DOCTYPE.
+        if (preg_match('/<!DOCTYPE/i', (string) $xmlRights)) {
+            return false;
+        }
+        $rightsObj = simplexml_load_string((string) $xmlRights, 'SimpleXMLElement', LIBXML_NONET);
         if (empty($rightsObj))
             return false;
 
@@ -204,9 +243,9 @@ class MelisCmsRightsService extends MelisServiceManager implements MelisCoreRigh
 			
 		}
 		
-		if (!empty($xml))
+		if (!empty($xml) && !preg_match('/<!DOCTYPE/i', (string) $xml))
 		{
-			$rightsObj = simplexml_load_string($xml);
+			$rightsObj = simplexml_load_string((string) $xml, 'SimpleXMLElement', LIBXML_NONET);
 			if (!empty($rightsObj))
 			{
 				$toolsPages  = self::MELISCMS_PREFIX_PAGES;

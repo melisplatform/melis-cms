@@ -47,6 +47,8 @@ class EditionSaveController extends MelisAbstractActionController
         try {
             $payload = json_decode((string) $this->getRequest()->getContent(), true);
             $idPage = (int) ($payload['idPage'] ?? 0);
+            if ($deny = $this->denyUnlessPageRight($idPage)) { return $deny; }
+            if ($deny = $this->denyUnlessPageAction('save')) { return $deny; }
             $ops = is_array($payload['ops'] ?? null) ? $payload['ops'] : [];
             if ($idPage <= 0) {
                 return $this->jsonResponse(['success' => false, 'error' => 'idPage is required'], 400);
@@ -164,7 +166,8 @@ class EditionSaveController extends MelisAbstractActionController
                         // edit a text/html block's content (its config). CDATA handled in the model.
                         $id = (string) ($op['id'] ?? '');
                         if ($id !== '') {
-                            $doc->setTagContent($id, (string) ($op['content'] ?? ''));
+                            // Contenu filtré avant stockage (voir sanitizeTagHtml).
+                            $doc->setTagContent($id, $this->sanitizeTagHtml((string) ($op['content'] ?? '')));
                             $applied++;
                         }
                         break;
@@ -384,5 +387,21 @@ class EditionSaveController extends MelisAbstractActionController
             'media'    => '',
             default    => '<p>Nouveau bloc — cliquez pour éditer</p>',
         };
+    }
+
+    /**
+     * Retire du HTML d'un bloc tag ce qui exécute du JS — `<script>`, handlers inline
+     * (`on*=`), URI `javascript:`. Le HTML riche (balises, styles, iframes d'embed)
+     * passe inchangé.
+     */
+    private function sanitizeTagHtml(string $html): string
+    {
+        $html = (string) preg_replace('#<script\b[^>]*>.*?</script\s*>#is', '', $html);
+        $html = (string) preg_replace('#<script\b[^>]*/?\s*>#i', '', $html);
+        // attributs handlers inline : onload=, onerror=, onclick=… (valeur quotée ou nue)
+        $html = (string) preg_replace('#\s+on\w+\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)#i', '', $html);
+        // URI javascript: dans les attributs de navigation/chargement
+        $html = (string) preg_replace('#((?:href|src|action|formaction|xlink:href)\s*=\s*["\']?\s*)javascript\s*:#i', '$1blocked:', $html);
+        return $html;
     }
 }
