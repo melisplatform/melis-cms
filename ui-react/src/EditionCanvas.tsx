@@ -150,6 +150,14 @@ function toCell(n: DocZone, titles: Record<string, string>, depth = 0): Cell {
     groupId: n.attrs?.plugin_referer || (n.id as string),
   }
 }
+/** The top-level drag-drop zone ids the canvas actually rendered (nested layout cells excluded), deduped. */
+function renderedTopZoneIds(d: Document): string[] {
+  const ids = Array.from(d.querySelectorAll('[data-dragdropzone-id]'))
+    .filter((el) => !(el as HTMLElement).parentElement?.closest('[data-dragdropzone-id]'))
+    .map((el) => (el as HTMLElement).getAttribute('data-dragdropzone-id') || '')
+    .filter(Boolean)
+  return Array.from(new Set(ids))
+}
 /** Immutably replace the cell with id === $id via $fn, anywhere in the tree. Tolerates a stray
  *  falsy entry in `cells` (seen crashing drag/reorder in production: "can't access property 'id',
  *  e is undefined") instead of throwing — skip it rather than fail the whole operation. */
@@ -214,6 +222,21 @@ function loadAiIcon(): Promise<string> {
       .catch(() => '')
   }
   return aiIconPromise
+}
+
+// Mantis #0011321. In edit mode a tag's `.melis-editable` body holds the FRONT render of the tag
+// (tag.phtml), which wraps the value in its own `<div data-melis-plugin-tag-id="<tag>" class="plugin-width-…">`
+// inside a drag-drop zone. TinyMCE attached to the body as-is → getContent() saved that wrapper as the
+// tag's content → the next render wrapped it again: one more nested wrapper per editing session.
+// Legacy avoids it with moveResponsiveClass() (plugins.edition.js), which unwraps it on load before any
+// editor reads the block. Same here: unwrap EVERY level carrying this tag's own id (also cleans pages
+// already nested by earlier sessions on their next save). The width needs no moving: the
+// `.melis-ui-outlined` box already carries it (copied from the tools-box data attrs in onFrameLoad).
+// Idempotent → a no-op once unwrapped, so it is safe on every blockContentEl() call.
+function unwrapFrontTagWrappers(editable: HTMLElement, tagId: string): void {
+  const own = Array.from(editable.querySelectorAll('div[data-melis-plugin-tag-id]'))
+    .filter((w) => w.getAttribute('data-melis-plugin-tag-id') === tagId)
+  for (const w of own) w.replaceWith(...Array.from(w.childNodes)) // document order: outer first, inner levels move up intact
 }
 
 // A live inline TinyMCE editor leaves data-mce-* attributes, bogus nodes and contenteditable in the
@@ -303,6 +326,10 @@ function isDarkTheme(): boolean {
 export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: number; device?: 'desktop' | 'tablet' | 'mobile' }) {
   const [doc, setDoc] = useState<Doc | null>(null)
   const [tree, setTree] = useState<Cell[]>([])
+  // Top-level zone ids the CURRENT canvas render shows (null until it has loaded). The page XML keeps
+  // the zones of a previous template — on purpose, switching back restores their content (legacy does
+  // the same) — so the document alone over-lists after a template change (Mantis #0011122).
+  const [renderedZones, setRenderedZones] = useState<Set<string> | null>(null)
   const [layouts, setLayouts] = useState<Layout[]>([])
   const [err, setErr] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -351,6 +378,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
   // A search query overrides it (every matching module is shown expanded, else results would be hidden).
   const [pickerOpenModule, setPickerOpenModule] = useState<string | null>(null)
   const [pagePicker, setPagePicker] = useState<{ value: string; source: Window } | null>(null) // page-select bridge for the config iframe
+  const [linkPicker, setLinkPicker] = useState(false) // TinyMCE link dialog's "Site tree view" (melisLinkTree shim)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const [accent, setAccent] = useState<string>('#dc2626') // theme primary: red (platform/light) / blue (studio/dark)
@@ -627,6 +655,14 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
     probeAi()
     // Inject the in-canvas reorder arrows once the fresh render is in the DOM (gone after every reload).
     injectControlsRef.current?.()
+    setRenderedZones(new Set(renderedTopZoneIds(d)))
+    // Mantis #0011121: melis_tinymce.js's "Site tree view" button (link dialog) calls
+    // melisLinkTree.createTreeModal() — legacy findpage.tool.js, absent from this clean render, and its
+    // modal needs the BO shell anyway. Provide it here: open the native page picker (pickLink fills the URL).
+    const cw = iframeRef.current?.contentWindow as (Window & { melisLinkTree?: unknown }) | null
+    if (cw && !cw.melisLinkTree) cw.melisLinkTree = { createTreeModal: () => setLinkPicker(true) }
+    // …and the hand cursor its button lacks here (plain <button> next to TinyMCE's own, which have it).
+    st.textContent += '#mce-link-tree{cursor:pointer}'
     // Fresh page: its template drag-drop zones are rendered here but absent from the (empty) document —
     // seed them so the structure panel lists them. The canvas is guaranteed in the DOM now.
     maybeSeedZonesRef.current?.()
@@ -673,7 +709,9 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
     // html tags; textarea/media fell back to the whole `melis-ui-outlined` wrapper, so TinyMCE attached
     // to the plugin chrome (or not at all) and a blur-save wrote the tools markup back as the tag content
     // (→ empty/broken in front). `.melis-editable` selects the right body for all three.
-    return (wrap?.querySelector('.melis-editable') as HTMLElement | null) || wrap || null
+    const editable = wrap?.querySelector('.melis-editable') as HTMLElement | null
+    if (editable) unwrapFrontTagWrappers(editable, refId)
+    return editable || wrap || null
   }, [])
 
   // Lazy-load Melis's TinyMCE into the render iframe (its own window; gone after a reload → re-inject).
@@ -683,10 +721,19 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
   // global init run twice, corrupting whichever editor ends up attaching second (surfaced as internal
   // TinyMCE errors like `selection.getRng()` on an editor whose state got stomped mid-init). Same fix
   // PluginFormKit.tsx's loadTinyMce() already applies for its own (separate) TinyMCE load.
+  // True once the iframe holds the REAL render, fully parsed — not its initial about:blank document, which
+  // exists (readyState "complete") before the render arrives and is thrown away by it. Scripts injected
+  // there were lost, and melis_tinymce.js run there (no jQuery) threw "jQuery is not defined" on some full
+  // loads of the editor (Mantis #0011121). onFrameLoad re-runs eagerInitInline once the render is in.
+  const canvasLoaded = useCallback((): boolean => {
+    const d = iframeRef.current?.contentDocument
+    return !!d && d.readyState === 'complete' && d.URL.includes('/edition/render')
+  }, [])
+
   const ensureTinymce = useCallback((): Promise<any> => {
     const w = iframeRef.current?.contentWindow as (Window & { tinymce?: any }) | undefined
     const d = iframeRef.current?.contentDocument
-    if (!w || !d) return Promise.reject(new Error('canvas not ready'))
+    if (!w || !d || !canvasLoaded()) return Promise.reject(new Error('canvas not ready'))
     if (w.tinymce) return Promise.resolve(w.tinymce)
     if (tinymceLoadRef.current) return tinymceLoadRef.current
     const p = new Promise((resolve, reject) => {
@@ -698,16 +745,16 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
     })
     tinymceLoadRef.current = p
     return p
-  }, [])
+  }, [canvasLoaded])
 
   // Load melis_tinymce.js into the render iframe (jQuery is already present there) → provides the Melis env
   // the real config's callbacks reference: `melisTinyMCE.tinyMceActionEvent` (setup), `filePickerCallback`
   // (media library), `tinyMceCleaner` (init). Gone after an iframe reload → re-inject. Same in-flight-promise
   // dedup as ensureTinymce above, same reason.
   const ensureMelisEnv = useCallback((): Promise<any> => {
-    const w = iframeRef.current?.contentWindow as (Window & { melisTinyMCE?: any }) | undefined
+    const w = iframeRef.current?.contentWindow as (Window & { melisTinyMCE?: any; jQuery?: unknown }) | undefined
     const d = iframeRef.current?.contentDocument
-    if (!w || !d) return Promise.reject(new Error('canvas not ready'))
+    if (!w || !d || !canvasLoaded() || !w.jQuery) return Promise.reject(new Error('canvas not ready'))
     if (w.melisTinyMCE) return Promise.resolve(w.melisTinyMCE)
     if (melisEnvLoadRef.current) return melisEnvLoadRef.current
     const p = new Promise((resolve, reject) => {
@@ -719,7 +766,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
     })
     melisEnvLoadRef.current = p
     return p
-  }, [])
+  }, [canvasLoaded])
 
   // Fetch the REAL Melis TinyMCE configs (by type: html/textarea/media/tool), once. Same endpoint the
   // legacy uses; same-origin cookie auth (the BO session).
@@ -732,16 +779,55 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
     return tinyConfigsRef.current
   }, [])
 
+  // Live inline editors of this canvas: editor id → its block ref + the content last persisted for it.
+  // Lets the toolbar Save/Publish flush text still being typed (flushInline below).
+  const inlineEdsRef = useRef<Map<string, { refId: string; saved: string }>>(new Map())
+  const trackInline = useCallback((ed: any, refId: string) => {
+    ed.on('init', () => { try { inlineEdsRef.current.set(ed.id, { refId, saved: ed.getContent() }) } catch { /* */ } })
+  }, [])
+
   // Persist an inline WYSIWYG edit (setTagContent). The DOM is already updated by TinyMCE.
   const saveInline = useCallback(async (refId: string, html: string) => {
     setSaving(true)
     try {
       await saveOps([{ op: 'setTagContent', id: refId, content: html }])
+      for (const e of inlineEdsRef.current.values()) if (e.refId === refId) e.saved = html
       // No toast on edits — editing only updates the working session; notifications belong to the
       // top toolbar's Save/Publish (like legacy). Errors below still notify.
       window.dispatchEvent(new CustomEvent('melis:cms-tree-refresh', { detail: { revealPageId: idPage } }))
     } catch (e) { notify('ko', 'MelisCms', errMsg(e)) } finally { setSaving(false) }
   }, [idPage])
+
+  // Mantis #0011120: inline edits are persisted on blur, but clicking the toolbar Save (outside the
+  // canvas iframe) doesn't blur the editor in time — and even when it does, that save races savePage,
+  // which flushes the session into the draft. So before Save/Publish, persist every editor whose content
+  // moved since its last save, then wait for every save still in flight. Throws if the save fails.
+  const flushInline = useCallback(async () => {
+    const tm = (iframeRef.current?.contentWindow as any)?.tinymce
+    const pending: { e: { refId: string; saved: string }; html: string }[] = []
+    if (tm) {
+      for (const [edId, e] of inlineEdsRef.current) {
+        const ed = tm.get(edId)
+        if (!ed || !ed.initialized) continue
+        let html: string
+        try { html = ed.getContent() } catch { continue }
+        if (html !== e.saved) pending.push({ e, html })
+      }
+    }
+    if (pending.length) {
+      await saveOps(pending.map(({ e, html }) => ({ op: 'setTagContent', id: e.refId, content: html })))
+      for (const { e, html } of pending) e.saved = html
+    }
+    await lastSaveRef.current
+  }, [saveOps])
+  useEffect(() => {
+    const onFlush = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ idPage?: number; wait?: Promise<unknown>[] }>).detail
+      if (detail?.idPage === idPage && detail.wait) detail.wait.push(flushInline())
+    }
+    window.addEventListener('melis:cms-flush-edition', onFlush)
+    return () => window.removeEventListener('melis:cms-flush-edition', onFlush)
+  }, [idPage, flushInline])
 
   // Eagerly attach a REAL, live inline editor to EVERY melisTag block on the page at once, as soon as
   // TinyMCE/configs are ready — this is what legacy actually does (plugin.melistagHTML/TEXTAREA/
@@ -759,6 +845,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
     const w = iframeRef.current?.contentWindow as any
     if (!w) return
     if (!doc) return // nothing to init yet — the [doc] effect below re-runs this once it arrives
+    if (!canvasLoaded()) return // render not in the iframe yet — onFrameLoad re-runs this once it is
     let tinymce: any
     try {
       tinymce = await ensureTinymce()
@@ -798,13 +885,15 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
       cfg.init_instance_callback = w.tinyMceCleaner
       cfg.setup = (ed: any) => {
         try { legacySetup?.(ed) } catch { /* legacy setup needs the full BO JS; ignore its failures */ }
+        const rid0 = elIdToRefId.get(ed.id)
+        if (rid0) trackInline(ed, rid0)
         // save on blur; leave the editor attached (removing it mid-blur-dispatch corrupts TinyMCE).
         ed.on('blur', () => { const rid = elIdToRefId.get(ed.id); if (rid) saveInline(rid, ed.getContent()) })
       }
       try { await tinymce.init(cfg) } catch { /* this type's blocks still get a lazy fallback on click */ }
     }
     setTinyReady(true)
-  }, [doc, blockContentEl, ensureTinymce, ensureMelisEnv, loadTinyConfigs, saveInline])
+  }, [doc, canvasLoaded, blockContentEl, ensureTinymce, ensureMelisEnv, loadTinyConfigs, saveInline, trackInline])
   useEffect(() => { eagerInitInlineRef.current = eagerInitInline; void eagerInitInline() }, [eagerInitInline])
 
   // WYSIWYG in-block editing for classic (html/text/media) plugins — the whole point of WYSIWYG: TinyMCE
@@ -867,6 +956,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
       cfg.setup = (ed: any) => {
         try { legacySetup?.(ed) } catch { /* legacy setup needs the full BO JS; ignore its failures */ }
         ed.on('init', () => ed.focus())
+        trackInline(ed, refId)
         // save on blur; leave the editor attached (removing it mid-blur-dispatch corrupts TinyMCE).
         ed.on('blur', () => saveInline(refId, ed.getContent()))
       }
@@ -882,7 +972,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
     inlineInitRef.current = { refId, promise: attempt }
     await attempt
     if (inlineInitRef.current?.refId === refId) inlineInitRef.current = null
-  }, [selectBlock, blockContentEl, ensureTinymce, ensureMelisEnv, loadTinyConfigs, saveInline, doc])
+  }, [selectBlock, blockContentEl, ensureTinymce, ensureMelisEnv, loadTinyConfigs, saveInline, trackInline, doc])
   useEffect(() => { editInlineRef.current = editInline }, [editInline])
 
   // ⚙/✎ action on a block. Classic plugins (melisTag html/text/media) → inline WYSIWYG (no modal). Other
@@ -942,6 +1032,24 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
     window.addEventListener('message', onMsg)
     return () => window.removeEventListener('message', onMsg)
   }, [config, onConfigSaved])
+
+  // "Site tree view" pick → the page's front URL (same endpoint as legacy findpage.tool.js) into the URL
+  // field of the TinyMCE link dialog open in the canvas; input/change events so TinyMCE takes the value.
+  const pickLink = useCallback(async (pageId: number) => {
+    setLinkPicker(false)
+    try {
+      const r = await fetch(`/melis/MelisCms/Page/getPageLink?idPage=${pageId}`, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      const link = String(((await r.json()) as { link?: string })?.link || '')
+      const d = iframeRef.current?.contentDocument
+      const input = d?.getElementById('mce-link-tree')?.closest('.tox-form__controls-h-stack')?.querySelector('input') as HTMLInputElement | null
+      if (!d || !input || !link) return
+      input.value = link
+      const Ev = (d.defaultView as (Window & typeof globalThis) | null)?.Event || Event
+      input.dispatchEvent(new Ev('input', { bubbles: true }))
+      input.dispatchEvent(new Ev('change', { bubbles: true }))
+      input.focus()
+    } catch (e) { notify('ko', 'MelisCms', errMsg(e)) }
+  }, [])
 
   // A config iframe field asks for a page: open the native React PagePicker and answer back to that iframe.
   useEffect(() => {
@@ -1023,11 +1131,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
   const maybeSeedZones = useCallback(async () => {
     const d = iframeRef.current?.contentDocument
     if (!d) return
-    const ids = Array.from(d.querySelectorAll('[data-dragdropzone-id]'))
-      .filter((el) => !(el as HTMLElement).parentElement?.closest('[data-dragdropzone-id]')) // top-level zones only
-      .map((el) => (el as HTMLElement).getAttribute('data-dragdropzone-id') || '')
-      .filter(Boolean)
-    const uniq = Array.from(new Set(ids))
+    const uniq = renderedTopZoneIds(d)
     const known = new Set(treeRef.current.map((c) => c.id))
     const missing = uniq.filter((id) => !known.has(id))
     if (missing.length === 0) return
@@ -1042,7 +1146,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
 
   useEffect(() => {
     let cancelled = false
-    setDoc(null); setErr(null); setSelected(null)
+    setDoc(null); setErr(null); setSelected(null); setRenderedZones(null)
     apiGet<Doc>(`edition/document?idPage=${idPage}`).then((d) => {
       if (cancelled) return
       const zoneNodes = (d.nodes || []).filter((n) => n.kind === 'zone' && n.id)
@@ -1822,6 +1926,11 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
   const rowActionBtn: React.CSSProperties = { ...iconBtn, width: 26, height: 24, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flex: '0 0 auto' }
 
   // The current schema's real icon markup for a cell (falls back to the single-column "default").
+  // Panel = only the zones the template renders. MelisDragDropZoneHelper renders a stored zone when
+  // its id OR its plugin_referer (groupId) is a zone the template calls, so added/duplicated zones
+  // (live-patched, no reload) stay listed through their group. Whole groups hide together, so the
+  // group-scoped moves below never mix visible and hidden zones.
+  const visibleTree = renderedZones ? tree.filter((c) => renderedZones.has(c.id) || renderedZones.has(c.groupId)) : tree
   const iconFor = (tpl: string): string => {
     const t = tpl || DEFAULT_TPL
     return (layouts.find((l) => l.template === t) || layouts.find((l) => l.key === 'default') || layouts[0])?.icon || ''
@@ -1869,7 +1978,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
               ▲/▼ alongside it mirror legacy's own dnd-arrow-up/-down click controls (see
               moveZoneDir) — shown per-direction only when a same-group neighbour actually exists
               that way, same as legacy hides them at the first/last position of a group. */}
-          {depth === 0 && tree.length > 1 && (() => {
+          {depth === 0 && visibleTree.length > 1 && (() => {
             const hasGroupMate = tree.some((c) => c.id !== cell.id && c.groupId === cell.groupId)
             const zi = tree.findIndex((c) => c.id === cell.id)
             const hasUp = hasGroupMate && tree.slice(0, zi).some((c) => c.groupId === cell.groupId)
@@ -2037,8 +2146,8 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
                 <button data-testid="panel-collapse" title={isMobile ? tr.ecClosePanel : tr.ecCollapsePanel} onClick={() => setPanelCollapsed(true)}
                   style={{ ...iconBtn, flex: '0 0 auto', width: 26, height: 26 }}>{isMobile ? '✕' : '»'}</button>
               </div>
-              {tree.length === 0 && <div style={{ fontSize: 12, color: 'var(--color-muted-foreground,#6b7280)', padding: 6 }}>{tr.ecNoZones}</div>}
-              {tree.map((z, i) => CellView({ cell: z, depth: 0, path: String(i + 1) }))}
+              {visibleTree.length === 0 && <div style={{ fontSize: 12, color: 'var(--color-muted-foreground,#6b7280)', padding: 6 }}>{tr.ecNoZones}</div>}
+              {visibleTree.map((z, i) => CellView({ cell: z, depth: 0, path: String(i + 1) }))}
             </>
           )}
         </div>
@@ -2119,7 +2228,7 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
                   </button>
                 ))}
               <button className="melis-ec-mi" data-testid={`width-toggle-${rowMenu.refId}`} role="menuitem" style={item} onClick={() => { close(); setOpenWidth((w) => (w === rowMenu.refId ? null : rowMenu.refId)) }}><span style={ico}>↔</span>{tr.ecResponsiveWidths}</button>
-              <button className="melis-ec-mi" data-testid={`duplicate-block-${rowMenu.refId}`} role="menuitem" style={{ ...item, opacity: saving ? .6 : 1, cursor: saving ? 'not-allowed' : 'pointer' }} disabled={saving} onClick={() => { close(); void duplicateBlock(rowMenu.zoneId, rowMenu.refId) }}><span style={ico}><ZoneCopyIcon /></span>{tr.ecDuplicateBlock}</button>
+              <button className="melis-ec-mi" data-testid={`duplicate-block-${rowMenu.refId}`} role="menuitem" style={{ ...item, opacity: saving ? .6 : 1, cursor: saving ? 'not-allowed' : 'pointer' }} disabled={saving} onClick={() => { close(); void duplicateBlock(rowMenu.zoneId, rowMenu.refId) }}><span style={ico}><ZoneCopyIcon /></span>{rowMenu.mini ? tr.ecDuplicateBlock : tr.ecDuplicatePlugin}</button>
             </div>
           </>,
           document.body,
@@ -2373,6 +2482,22 @@ export default function EditionCanvas({ idPage, device = 'desktop' }: { idPage: 
             <div style={{ padding: 16 }}>
               <PagePicker value={Number(pagePicker.value) || 0}
                 onChange={(id) => { try { pagePicker.source.postMessage({ type: 'melis-page-picked', pageId: String(id) }, '*') } catch { /* iframe gone */ } setPagePicker(null) }} />
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* "Site tree view" of the TinyMCE link dialog (Mantis #0011121) — picks a page, pickLink writes its URL. */}
+      {linkPicker && createPortal(
+        <div data-testid="link-page-picker" style={{ position: 'fixed', inset: 0, zIndex: 92, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }} onClick={() => setLinkPicker(false)}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: 'min(460px, 94vw)', background: 'var(--color-card,#fff)', color: 'var(--color-foreground,#111827)', borderRadius: 12, boxShadow: '0 24px 70px rgba(0,0,0,.45)', overflow: 'visible' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', borderBottom: '1px solid var(--color-border,#e5e7eb)' }}>
+              <span style={{ fontWeight: 700, fontSize: 14 }}>{tr.ecSelectPage}</span>
+              <button onClick={() => setLinkPicker(false)} title={tr.ecClose} style={{ ...iconBtn, marginLeft: 'auto', width: 26, height: 26 }}>✕</button>
+            </div>
+            <div style={{ padding: 16 }}>
+              <PagePicker value={0} onChange={(id) => { void pickLink(id) }} />
             </div>
           </div>
         </div>,
