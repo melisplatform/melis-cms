@@ -940,7 +940,8 @@ var melisPluginEdition = (function ($, window) {
 			translations.tr_meliscms_delete_cms_plugin_modal_content,
 			function () {
 				$.ajax({
-					type: "GET",
+					// Les paramètres restent dans l'URL : l'action les lit via getQuery().
+					type: "POST",
 					url:
 						"/melis/MelisCms/PageEdition/removePageSessionPlugin?module=" +
 						melisPluginModuleName +

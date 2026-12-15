@@ -706,7 +706,10 @@ class ToolTemplateController extends MelisAbstractActionController
                 // apply text limits
                 foreach($tableData[$ctr] as $vKey => $vValue)
                 {
-                    $tableData[$ctr][$vKey] = $melisTool->limitedText($vValue);
+                    // Cellules échappées (rendues en HTML par DataTables). Même modèle que
+                    // Sites/Platform/Language. Le markup (span tpl_type KO, statut) est posé
+                    // après, sur les valeurs déjà échappées.
+                    $tableData[$ctr][$vKey] = $melisTool->limitedText($melisTool->escapeHtml($vValue));
                 }
 
                 // Turn the text color of Template Type to red if templating module is disabled/not installed

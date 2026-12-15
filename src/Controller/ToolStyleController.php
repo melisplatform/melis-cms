@@ -322,7 +322,12 @@ class ToolStyleController extends MelisAbstractActionController
 
                 // apply text limits
                 foreach ($tableData[$ctr] as $vKey => $vValue) {
-                    $tableData[$ctr][$vKey] = $vValue;
+                    // Cellules échappées (rendues en HTML par DataTables). Même modèle que
+                    // Sites/Platform/Language. `style_files` (markup posé plus haut) est exclu ;
+                    // `style_status` est réécrit en markup juste en dessous.
+                    if ($vKey !== 'style_files') {
+                        $tableData[$ctr][$vKey] = $melisTool->limitedText($melisTool->escapeHtml($vValue));
+                    }
                     if ($vKey == 'style_status') {
                         $status = '<span class="text-success"><i class="fa fa-fw fa-circle"></i></span>';
                         if (!$vValue) {
@@ -505,8 +510,16 @@ class ToolStyleController extends MelisAbstractActionController
         $errors = array();
         $success = 1;
         $result = array();
-        $idPage = $this->params()->fromRoute('idPage', $this->params()->fromQuery('idPage', ''));
+        $idPage = (int) $this->params()->fromRoute('idPage', $this->params()->fromQuery('idPage', ''));
         $isNew = $this->params()->fromRoute('isNew', $this->params()->fromQuery('isNew', ''));
+
+        // L'action écrit le style d'une page : droit de l'outil Pages + droit par page.
+        // Clé Pages et non Styles : l'action est forwardée par la chaîne savePage, portée par des
+        // utilisateurs qui n'ont pas forcément l'outil Styles.
+        if (! $this->hasAccess('meliscms_page')
+            || ($idPage > 0 && ! $this->getServiceManager()->get('MelisCmsRights')->canAccessPage($idPage))) {
+            return new JsonModel(['success' => 0, 'textTitle' => '', 'textMessage' => 'tr_meliscms_page_user_access_rights_no_access', 'errors' => [], 'datas' => []]);
+        }
         $translator = $this->getServiceManager()->get('translator');
         $melisTool = $this->getServiceManager()->get('MelisCoreTool');
         $styleService = $this->getServiceManager()->get('MelisEngineStyle');

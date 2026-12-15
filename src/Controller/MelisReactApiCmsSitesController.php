@@ -442,6 +442,10 @@ class MelisReactApiCmsSitesController extends MelisAbstractActionController
 
             $svc       = $this->getServiceManager()->get('MelisCmsSiteService');
             $siteName  = $svc->generateModuleNameCase($moduleSource);
+            // Même assainissement que le contrôleur legacy (SitesController::createNewSiteAction) :
+            // le nom devient un chemin de scaffolding, seuls les alphanumériques sont conservés.
+            $siteName = preg_replace('/[^A-Za-z0-9]/', '', (string) $siteName);
+            if ($siteName === '') { return $this->jsonResponse(['success' => false, 'error' => 'Site name required'], 422); }
             $siteLabel = $label !== '' ? $label : $siteName;
             $siteData  = ['site_name' => $siteName, 'site_label' => $siteLabel];
             // DnD (Drag & Drop) render mode : 'bootstrap' si activé, comme le contrôleur legacy.

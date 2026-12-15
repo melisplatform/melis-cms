@@ -118,6 +118,7 @@
 
 								// check if node has children if TRUE then cannot be deleted
 								$.ajax({
+									type: "POST",
 									url: "/melis/MelisCms/Page/deletePage?idPage=" + idPage,
 									encode: true,
 								})
@@ -426,8 +427,9 @@
 						};
 
 						$.ajax({
-							url: "/melis/MelisCms/Page/movePage",
-							data: datastring,
+							// Les paramètres restent dans l'URL : movePageAction les lit via fromQuery.
+							type: "POST",
+							url: "/melis/MelisCms/Page/movePage?" + $.param(datastring),
 							encode: true,
 						})
 						.done(function(data) {})
