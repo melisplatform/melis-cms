@@ -577,6 +577,24 @@ export default function CmsPage({ active = true }: { active?: boolean }) {
     try { if (f) f.src = toolSrc(current) } catch { /* */ }
   }, [current])
 
+  // Avant Sauvegarder/Publier : le canvas React persiste en session le texte encore en cours de saisie
+  // dans un éditeur inline (sauvé normalement au blur, qui n'arrive pas à temps — Mantis #0011120) et
+  // on attend ses saves en vol, sinon savePage fige le brouillon sans la dernière frappe.
+  const flushEdition = useCallback(async (idPage: string) => {
+    const wait: Promise<unknown>[] = []
+    window.dispatchEvent(new CustomEvent('melis:cms-flush-edition', { detail: { idPage: Number(idPage), wait } }))
+    await Promise.all(wait)
+  }, [])
+
+  // Template changé au Sauvegarder/Publier : reloadEdition ne recharge que l'iframe legacy (+ Propriétés),
+  // le canvas React (New) restait sur l'ancien template jusqu'au F5 (Mantis #0011122) → le rafraîchir
+  // aussi (melis:cms-canvas-refresh, refetch document + render sans recharger le legacy une 2e fois).
+  const reloadTemplateChange = useCallback(() => {
+    if (!current) return
+    reloadEdition()
+    window.dispatchEvent(new CustomEvent('melis:cms-canvas-refresh', { detail: { idPage: Number(current) } }))
+  }, [current, reloadEdition])
+
   // Recharge UNIQUEMENT l'iframe legacy (la vue « Old » de l'édition), SANS invalider l'état React
   // (Propriétés/SEO/structure/readyPages conservés — le save vient de les figer côté serveur). L'iframe
   // legacy est chargée une seule fois et ne se resynchronise pas seule : après un Sauvegarder/Publier
@@ -618,6 +636,7 @@ export default function CmsPage({ active = true }: { active?: boolean }) {
     if (!edit || !current || !editionReady) return
     setSaving(true)
     try {
+      await flushEdition(current)
       const data = await postLegacyPage(`/melis/MelisCms/Page/savePage?idPage=${encodeURIComponent(current)}&fatherPageId=`)
       if (data.success === 1) {
         await runPageSaveHooks(Number(current)) // onglets modulaires (ex. Open Graph) : save transverse
@@ -629,13 +648,13 @@ export default function CmsPage({ active = true }: { active?: boolean }) {
         refreshStructure(current) // rafraîchit le statut/en-tête
         // Template changé → le canvas legacy garde l'ancien template figé (il n'est rendu qu'à
         // l'ouverture) : recharger l'édition pour repartir sur le nouveau template (ticket 0010873).
-        if (String(edit.props.templateId ?? '') !== renderedTplRef.current[current]) reloadEdition()
+        if (String(edit.props.templateId ?? '') !== renderedTplRef.current[current]) reloadTemplateChange()
       } else {
         const fields = errorFields(data)
         notify('ko', (data.textTitle || tr.notifSave).trim(), failMessage(data, fields, tr.saveFailed), fields)
       }
     } catch (e) { notify('ko', tr.notifSave, (e as Error).message) } finally { setSaving(false) }
-  }, [edit, current, editionReady, postLegacyPage, refreshStructure, releaseLock, reloadEdition])
+  }, [edit, current, editionReady, postLegacyPage, refreshStructure, releaseLock, reloadTemplateChange, flushEdition])
 
   // Publier (« Publier ») → publishPage legacy : la chaîne sauvegarde (comme save) PUIS publie
   // (saved→published, page_status=1). Même corps que save (cf. melisCms.js:publishPage).
@@ -643,6 +662,7 @@ export default function CmsPage({ active = true }: { active?: boolean }) {
     if (!edit || !current || !editionReady) return
     setSaving(true); setToast(null)
     try {
+      await flushEdition(current)
       const data = await postLegacyPage(`/melis/MelisCms/Page/publishPage?idPage=${encodeURIComponent(current)}`)
       if (data.success === 1) {
         await runPageSaveHooks(Number(current)) // onglets modulaires (ex. Open Graph) : save transverse
@@ -655,13 +675,13 @@ export default function CmsPage({ active = true }: { active?: boolean }) {
         refreshStructure(current) // en-tête : plus de brouillon, statut publié
         // Template changé → recharger l'édition (le canvas legacy fige le template à l'ouverture) : idem
         // que Sauvegarder, pour que l'utilisateur reparte sur le nouveau template (ticket 0010873).
-        if (String(edit.props.templateId ?? '') !== renderedTplRef.current[current]) reloadEdition()
+        if (String(edit.props.templateId ?? '') !== renderedTplRef.current[current]) reloadTemplateChange()
       } else {
         const fields = errorFields(data)
         notify('ko', (data.textTitle || tr.notifPublish).trim(), failMessage(data, fields, tr.publishFailed), fields)
       }
     } catch (e) { notify('ko', tr.notifPublish, (e as Error).message) } finally { setSaving(false) }
-  }, [edit, current, editionReady, postLegacyPage, refreshStructure, releaseLock, reloadEdition])
+  }, [edit, current, editionReady, postLegacyPage, refreshStructure, releaseLock, reloadTemplateChange, flushEdition])
 
   // Dépublier (switch Publié/Dépublié → OFF) → unpublishPage legacy (mutation : POST exigé) :
   // passe page_status=0 dans la version publiée (la page sort du site,
@@ -717,6 +737,20 @@ export default function CmsPage({ active = true }: { active?: boolean }) {
     } catch (e) { notify('ko', tr.notifDraft, (e as Error).message) } finally { setSaving(false) }
   }, [current])
 
+  // Page supprimée → fermer SON onglet. Fermer l'onglet ne NAVIGUE pas (contrairement au bouton X de la
+  // Topbar). Sans navigation, l'URL resterait sur la page supprimée — dont l'iframe vient d'être retirée
+  // de `opened` → contenu blanc (ticket 0010702). On bascule d'abord vers une autre page encore ouverte
+  // (ou le dashboard s'il n'en reste aucune), PUIS on ferme l'onglet, comme openCreatedPage.
+  const closeDeletedPage = useCallback((idPage: string) => {
+    if (idPage === current) {
+      const rest = openedRef.current.filter((x) => x !== idPage && x !== 'new' && !x.startsWith('new~'))
+      navigate(rest.length ? `/melis-cms/page/${rest[rest.length - 1]}` : '/')
+    }
+    ;(window as unknown as { __melisCloseTab?: (id: string) => void }).__melisCloseTab?.(`/melis-cms/page/${idPage}`)
+    setOpened((o) => o.filter((x) => x !== idPage))
+    setEditionMountedFor((s) => { if (!s.has(idPage)) return s; const n = new Set(s); n.delete(idPage); return n })
+  }, [current, navigate])
+
   // Supprimer la page (« Supprimer page ») → deletePage legacy, puis fermeture de l'onglet + refresh arbre.
   // Suppression EFFECTIVE (appelée par la modal React de confirmation). Ferme l'onglet + refresh arbre.
   const doDelete = useCallback(async () => {
@@ -729,18 +763,26 @@ export default function CmsPage({ active = true }: { active?: boolean }) {
         notify('ok', (data.textTitle || tr.notifDelete).trim(), tr.pageDeleted)
         setDeleteOpen(false)
         window.dispatchEvent(new CustomEvent('melis:cms-tree-refresh'))
-        // Fermer l'onglet ne NAVIGUE pas (contrairement au bouton X de la Topbar). Sans navigation,
-        // l'URL resterait sur la page supprimée — dont l'iframe vient d'être retirée de `opened` →
-        // contenu blanc (ticket 0010702). On bascule d'abord vers une autre page encore ouverte
-        // (ou le dashboard s'il n'en reste aucune), PUIS on ferme l'onglet, comme openCreatedPage.
-        const rest = openedRef.current.filter((x) => x !== current && x !== 'new' && !x.startsWith('new~'))
-        navigate(rest.length ? `/melis-cms/page/${rest[rest.length - 1]}` : '/')
-        ;(window as unknown as { __melisCloseTab?: (id: string) => void }).__melisCloseTab?.(`/melis-cms/page/${current}`)
-        setOpened((o) => o.filter((x) => x !== current))
-        setEditionMountedFor((s) => { if (!s.has(current)) return s; const n = new Set(s); n.delete(current); return n })
+        closeDeletedPage(current)
       } else notify('ko', (data.textTitle || tr.notifDelete).trim(), legacyText(data.textMessage, tr.deleteFailedMsg))
     } catch (e) { notify('ko', tr.notifDelete, (e as Error).message) } finally { setSaving(false) }
-  }, [current, navigate])
+  }, [current, closeDeletedPage])
+
+  // Vue « Old » : « Supprimer page » est le bouton LEGACY de l'iframe (melisCms.js:deletePage) — il ne
+  // ferme que son onglet legacy interne, l'onglet React restait ouvert sur une page blanche (Mantis
+  // #0011126). Le résultat de son XHR nous parvient via le pont __melisToolResult (PluginViewController)
+  // → même fermeture que la suppression native.
+  useEffect(() => {
+    const onResult = (e: MessageEvent) => {
+      const d = e.data as { __melisToolResult?: boolean; url?: string; data?: { success?: number } } | null
+      if (!d || !d.__melisToolResult || d.data?.success !== 1) return
+      const m = (d.url || '').match(/\/Page\/deletePage\?(?:.*&)?idPage=(\d+)/)
+      if (!m || !openedRef.current.includes(m[1])) return
+      window.dispatchEvent(new CustomEvent('melis:cms-tree-refresh'))
+      closeDeletedPage(m[1])
+    }
+    window.addEventListener('message', onResult); return () => window.removeEventListener('message', onResult)
+  }, [closeDeletedPage])
 
   // Nouvelle page (« Nouvelle page ») → route React de création, en enfant de la page courante.
   const openNewPage = useCallback(() => {
